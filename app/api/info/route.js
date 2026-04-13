@@ -12,51 +12,60 @@ export async function GET(request) {
 
   try {
     const info = await youtube.getInfo(videoId);
-    const sd = info.streaming_data || {};
 
+    const sd = info.streaming_data;
     const allFormats = [
-      ...(sd.adaptiveFormats || sd.adaptive_formats || []),
+      ...(sd.adaptive_formats || []),
       ...(sd.formats || []),
     ];
 
     const formats = allFormats
       .map(f => {
-        const mime = f.mimeType || f.mime_type || '';
+        const mime = f.mime_type || f.mimeType || '';
         const hasVideo = mime.startsWith('video/');
-        const hasAudio = mime.startsWith('audio/') || (!hasVideo && (mime.includes('mp4a') || mime.includes('opus')));
+        // Audio-only: mime starts with audio/, OR it has an audio codec but no video codec
+        const hasAudio = mime.startsWith('audio/') ||
+          (f.audio_quality != null) ||
+          (f.audio_channels != null);
+
+        // Only include formats with a direct URL (non-encrypted)
+        const streamUrl = typeof f.url === 'string' ? f.url :
+          (f.decipher ? null : ''); // skip encrypted URLs
+
+        if (!streamUrl) return null;
 
         return {
           itag: f.itag,
-          quality: f.qualityLabel || f.quality_label || null,
-          audioBitrate: f.audioBitrate || f.audio_bitrate || null,
+          quality: f.quality_label || f.qualityLabel || null,
           container: mime.includes('mp4') ? 'mp4' : mime.includes('webm') ? 'webm' : 'unknown',
           hasVideo,
           hasAudio,
-          contentLength: Number(f.contentLength || f.content_length || 0) || null,
+          contentLength: Number(f.content_length || f.contentLength || 0) || null,
           mimeType: mime,
-          url: f.url || '',
-          bitrate: f.bitrate || 0,
+          url: streamUrl,
+          bitrate: f.average_bitrate || f.bitrate || 0,
+          audioBitrate: f.audio_sample_rate || null,
         };
       })
-      .filter(f => f.url); // only include formats with a valid URL
+      .filter(Boolean);
 
-    const details = info.basic_info || {};
-    const thumbs = details.thumbnail?.thumbnails || details.thumbnail || [];
+    const bi = info.basic_info;
+    const thumbs = bi.thumbnail || [];
     const thumbnail = Array.isArray(thumbs)
       ? (thumbs[thumbs.length - 1]?.url || '')
       : (thumbs.url || '');
 
     return NextResponse.json({
-      title: details.title || 'Untitled',
+      title: bi.title || 'Untitled',
       thumbnail,
-      duration: parseInt(details.lengthSeconds || details.duration) || 0,
-      author: details.author?.name || details.author || 'Unknown',
+      duration: bi.duration || 0,
+      author: bi.author || 'Unknown',
       formats,
       client: info.client,
     });
 
   } catch (err) {
-    console.error('Info route error:', err);
+    console.error('Info route error:', err.message);
     return NextResponse.json({ error: 'Failed: ' + err.message }, { status: 500 });
   }
 }
@@ -64,10 +73,10 @@ export async function GET(request) {
 function extractVideoId(url) {
   const patterns = [
     /(?:youtu\.be\/)([a-zA-Z0-9_-]{11})/,
-    /(?:youtube\.com\/watch\?v=)([a-zA-Z0-9_-]{11})/,
+    /(?:[?&]v=)([a-zA-Z0-9_-]{11})/,
     /(?:youtube\.com\/embed\/)([a-zA-Z0-9_-]{11})/,
     /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
-    /(?:[?&]v=)([a-zA-Z0-9_-]{11})/,
+    /(?:youtube\.com\/live\/)([a-zA-Z0-9_-]{11})/,
   ];
   for (const p of patterns) {
     const m = url.match(p);
